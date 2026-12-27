@@ -438,11 +438,25 @@ impl EventLoopConfig {
                 SessionEvent::Safety { outcome, explanation: explanation.as_deref().map(diagnostic) }
             }
             SessionEvent::Action { seq, kind, non_default_click, text } => {
-                // The answer keeps its line breaks and indentation; only other control characters go.
+                // The answer keeps its line breaks and indentation; escape sequences and other control characters go.
                 let written = |text: String| {
-                    let mut text = self.redactor.redact(&text);
-                    text.retain(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'));
-                    truncate_utf8(&text, 1024)
+                    let text = self.redactor.redact(&text);
+                    let mut out = String::with_capacity(text.len());
+                    let mut chars = text.chars().peekable();
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x1b' {
+                            if chars.next_if_eq(&'[').is_some() {
+                                for next in chars.by_ref() {
+                                    if ('@'..='~').contains(&next) {
+                                        break;
+                                    }
+                                }
+                            }
+                        } else if !ch.is_control() || matches!(ch, '\n' | '\t') {
+                            out.push(ch);
+                        }
+                    }
+                    truncate_utf8(&out, 1024)
                 };
                 SessionEvent::Action { seq, kind, non_default_click, text: text.map(written) }
             }
@@ -10676,7 +10690,7 @@ pub(crate) mod tests {
     #[test]
     fn hook_forwards_only_redacted_ink_text() {
         let (config, mut events) = observed_config();
-        let written = "if synthetic-test-token:\n    run(acct-synthetic)\x1b\n\tfinish()  # done";
+        let written = "if synthetic-test-token:\n    run(acct-synthetic)\x1b\n\t\x1b[31mfinish()\x1b[0m  # done";
         let expected = "if <redacted>:\n    run(<redacted>)\n\tfinish()  # done";
         for (kind, expected) in [("computer.ink", Some(expected)), ("text", None)] {
             let command = serde_json::json!({"type":kind,"tool":"text1","text":written});
