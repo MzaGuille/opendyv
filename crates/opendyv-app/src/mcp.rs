@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use opendyv_auth::{AuthSource, Credentials, resolve_credentials};
+use opendyv_auth::{AuthSource, Credentials, resolve_credentials, sanitize_diagnostic_text};
 use opendyv_platform::{
     AppMatch, AppPolicyMode, AppRule, InputGate, Lens, LensSource, PolicyEdit, PrivacyPolicyState, RegionKind,
     RegionMask, RuleMode, RuleScope, Shield,
@@ -414,7 +414,7 @@ impl Summary {
                 self.executed_commands += 1;
                 let mut message = format!("starting {}", command_kind_label(&kind));
                 if let Some(text) = text {
-                    message = format!("{message}: {text}");
+                    message = format!("{message}: {}", sanitize_diagnostic_text(&text));
                     self.ink_text.push(text);
                 }
                 message
@@ -1459,6 +1459,17 @@ mod tests {
         })
         .await;
         assert_eq!(result["structuredContent"]["ink_text"], json!(["Informe Pampa 47", "second"]), "{result}");
+    }
+
+    #[test]
+    fn ink_text_keeps_its_whitespace_and_the_progress_message_stays_on_one_line() {
+        let mut summary = Summary::default();
+        let text = "if ok:\n    run()\nfinish()";
+        let event =
+            SessionEvent::Action { seq: 1, kind: CommandKind::Ink, non_default_click: false, text: Some(text.into()) };
+        let message = summary.event(event, &watch::channel(None).0);
+        assert_eq!(message.as_deref(), Some("starting ink: if ok: run() finish()"));
+        assert_eq!(summary.ink_text, [text]);
     }
 
     #[tokio::test(start_paused = true)]
