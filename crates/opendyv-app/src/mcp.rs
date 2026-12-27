@@ -1480,7 +1480,12 @@ mod tests {
         let run = serve(options(&[]), BufReader::new(input), output, |_, hooks, shutdown, _| async move {
             let text = "if ok:\n    \x1b[31mrun()\x1b[0m\nfinish()";
             let ink = json!({"type":"computer.ink","tool":"text1","points":["10,20"],"text":text});
-            let batch = vec![serde_json::from_value(ink).unwrap(), CommandBody::empty(CommandKind::TaskFinish)];
+            let blank = json!({"type":"computer.ink","tool":"text1","points":["10,40"],"text":"\x07"});
+            let batch = vec![
+                serde_json::from_value(ink).unwrap(),
+                serde_json::from_value(blank).unwrap(),
+                CommandBody::empty(CommandKind::TaskFinish),
+            ];
             run_mock_commands(hooks, shutdown, batch).await?;
             Ok(())
         });
@@ -1502,6 +1507,7 @@ mod tests {
             };
             drop(client);
             assert!(progress.contains(&json!("starting ink: if ok: run() finish()")), "{progress:?}");
+            assert!(progress.contains(&json!("starting ink")) && !progress.contains(&json!("starting ink: ")));
             assert_eq!(result["structuredContent"]["ink_text"], json!(["if ok:\n    run()\nfinish()"]), "{result}");
         };
         let (result, ()) = timeout(Duration::from_secs(4), async { tokio::join!(run, drive) }).await.unwrap();

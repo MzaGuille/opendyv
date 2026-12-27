@@ -35,8 +35,8 @@ use opendyv_platform::{
 };
 use opendyv_protocol::{
     ClientEvent, CloseReason, CommandAppend, CommandBody, CommandExecutionResult, CommandKind, CommandTiming,
-    CommandUpdate, CommandUpdateOp, MAX_EVENT_BYTES, ReasoningEffort, SafetyOutcome, ServerEvent, StartupTiming,
-    TelemetryRecord, TelemetryReport,
+    CommandUpdate, CommandUpdateOp, InkCommand, InkGesture, InkTool, MAX_EVENT_BYTES, ReasoningEffort, SafetyOutcome,
+    ServerEvent, StartupTiming, TelemetryRecord, TelemetryReport,
 };
 use opendyv_transceiver::{
     AudioSendDiagnostics, AudioTransportStats, InboundAudioReceiver, PeerConfig, SessionConfig, SkydiveSession,
@@ -460,7 +460,8 @@ impl EventLoopConfig {
                     }
                     truncate_utf8(&self.redactor.redact(&out), 1024)
                 };
-                SessionEvent::Action { seq, kind, non_default_click, text: text.map(written) }
+                let text = text.map(written).filter(|text| !text.trim().is_empty());
+                SessionEvent::Action { seq, kind, non_default_click, text }
             }
             SessionEvent::CommandResult { seq, command_id, kind, ok, error, output } => SessionEvent::CommandResult {
                 seq,
@@ -583,8 +584,13 @@ impl EventLoopConfig {
             let non_default_click = kind == CommandKind::Click
                 && (command.button.as_deref().is_some_and(|b| !b.trim().eq_ignore_ascii_case("left"))
                     || command.action.as_deref().is_some_and(|a| !a.trim().eq_ignore_ascii_case("single")));
-            let text = command.ink.as_ref().filter(|_| kind == CommandKind::Ink).and_then(|ink| ink.text.clone());
-            let text = text.filter(|text| !text.is_empty());
+            // Only what the overlay draws as text.
+            let drawn = |ink: &&InkCommand| {
+                kind == CommandKind::Ink
+                    && matches!(ink.tool, InkTool::Text1)
+                    && matches!(ink.gesture, InkGesture::Stroke | InkGesture::Down)
+            };
+            let text = command.ink.as_ref().filter(drawn).and_then(|ink| ink.text.clone());
             self.emit(SessionEvent::Action { seq, kind, non_default_click, text });
         }
     }
@@ -10694,11 +10700,21 @@ pub(crate) mod tests {
         let (config, mut events) = observed_config();
         let written = "if synthetic-test-token:\n    run(acct-synthetic)\x1b\n\t\x1b[31mfinish()\x1b[0m  # done";
         let expected = "if <redacted>:\n    run(<redacted>)\n\tfinish()  # done";
-        for (kind, expected) in [("computer.ink", Some(expected)), ("text", None)] {
-            let command = serde_json::json!({"type":kind,"tool":"text1","text":written});
-            config.action(1, &serde_json::from_value(command).unwrap());
+        let ink = |tool: &str, gesture: &str, text: &str| serde_json::json!({"type":"computer.ink","tool":tool,"gesture":gesture,"points":["1,2"],"text":text});
+        for (command, expected) in [
+            (serde_json::json!({"type":"computer.ink","tool":"text1","text":written}), Some(expected)),
+            (ink("text1", "stroke", written), Some(expected)),
+            (ink("text1", "down", written), Some(expected)),
+            (serde_json::json!({"type":"text","tool":"text1","text":written}), None),
+            (ink("text1", "lift", written), None),
+            (ink("pen", "stroke", written), None),
+            (ink("text1", "stroke", " \n"), None),
+            (ink("text1", "stroke", "\x07"), None),
+            (ink("text1", "stroke", "\x1b[31m \x1b[0m"), None),
+        ] {
+            config.action(1, &serde_json::from_value(command.clone()).unwrap());
             let SessionEvent::Action { text, .. } = events.try_recv().unwrap() else { panic!() };
-            assert_eq!(text.as_deref(), expected, "{kind}");
+            assert_eq!(text.as_deref(), expected, "{command}");
         }
     }
 
