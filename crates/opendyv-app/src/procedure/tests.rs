@@ -16,7 +16,7 @@ fn command(hooks: &SessionHooks, seq: u64, kind: CommandKind) {
 }
 
 fn command_with_result(hooks: &SessionHooks, seq: u64, kind: CommandKind, ok: bool) {
-    (hooks.observe)(SessionEvent::Action { seq, kind: kind.clone(), non_default_click: false });
+    (hooks.observe)(SessionEvent::Action { seq, kind: kind.clone(), non_default_click: false, text: None });
     (hooks.observe)(SessionEvent::CommandResult {
         seq,
         command_id: seq.to_string(),
@@ -156,7 +156,7 @@ fn rejects_incomplete_failed_cancelled_or_oversized_recordings() {
         SessionEvent::Safety { outcome: SafetyOutcome::Blocked, explanation: Some("example".into()) },
         SessionEvent::SessionClosed { message: None, reason: Some(CloseReason::Expired) },
         SessionEvent::Ended { ok: false },
-        SessionEvent::Action { seq: 2, kind: CommandKind::Text, non_default_click: false },
+        SessionEvent::Action { seq: 2, kind: CommandKind::Text, non_default_click: false, text: None },
     ] {
         let (trace, hooks) = session();
         command(&hooks, 1, CommandKind::Click);

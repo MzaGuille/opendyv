@@ -1130,6 +1130,8 @@ confirmation denied the task. Check `last_label`, `safety_outcomes`,
 `close_reason` and any `error` for details. `executed_commands` counts
 commands that started. `failed_commands` counts unsuccessful results,
 including commands the runner skipped or interrupted.
+`ink_text` lists what Skydive wrote with `ink` commands, in order, and is absent
+when it wrote nothing.
 See the [MCP trust boundary](security.md#mcp-trust-boundary) before you
 register a live server.
 

@@ -128,6 +128,8 @@ pub enum SessionEvent {
         seq: u64,
         kind: CommandKind,
         non_default_click: bool,
+        /// What an `ink` command wrote. Never the text of a typing command.
+        text: Option<String>,
     },
     Ended {
         ok: bool,
@@ -435,6 +437,9 @@ impl EventLoopConfig {
             SessionEvent::Safety { outcome, explanation } => {
                 SessionEvent::Safety { outcome, explanation: explanation.as_deref().map(diagnostic) }
             }
+            SessionEvent::Action { seq, kind, non_default_click, text } => {
+                SessionEvent::Action { seq, kind, non_default_click, text: text.as_deref().map(diagnostic) }
+            }
             SessionEvent::CommandResult { seq, command_id, kind, ok, error, output } => SessionEvent::CommandResult {
                 seq,
                 command_id: safe(&command_id),
@@ -462,7 +467,6 @@ impl EventLoopConfig {
             | SessionEvent::Picture { .. }
             | SessionEvent::Connected
             | SessionEvent::Stopping
-            | SessionEvent::Action { .. }
             | SessionEvent::Ended { .. }
             | SessionEvent::TaskFinished { .. }
             | SessionEvent::ScreenOverlay { .. }
@@ -549,7 +553,7 @@ impl EventLoopConfig {
     }
 
     fn action(&self, seq: u64, command: &CommandBody) {
-        if let Some(observe) = &self.observe {
+        if self.observe.is_some() {
             let kind = match &command.kind {
                 CommandKind::Other(_) => CommandKind::Other(String::new()),
                 known => known.clone(),
@@ -557,7 +561,9 @@ impl EventLoopConfig {
             let non_default_click = kind == CommandKind::Click
                 && (command.button.as_deref().is_some_and(|b| !b.trim().eq_ignore_ascii_case("left"))
                     || command.action.as_deref().is_some_and(|a| !a.trim().eq_ignore_ascii_case("single")));
-            observe(SessionEvent::Action { seq, kind, non_default_click });
+            let text = command.ink.as_ref().filter(|_| kind == CommandKind::Ink).and_then(|ink| ink.text.clone());
+            let text = text.filter(|text| !text.is_empty());
+            self.emit(SessionEvent::Action { seq, kind, non_default_click, text });
         }
     }
 
@@ -10659,6 +10665,17 @@ pub(crate) mod tests {
         std::io::stdout().write_all(b"<end>").unwrap();
         peer.shutdown().await;
         server.shutdown().await;
+    }
+
+    #[test]
+    fn hook_forwards_only_redacted_ink_text() {
+        let (config, mut events) = observed_config();
+        for (kind, expected) in [("computer.ink", Some("<redacted> <redacted>")), ("text", None)] {
+            let command = serde_json::json!({"type":kind,"tool":"text1","text":HOOK_TEXT});
+            config.action(1, &serde_json::from_value(command).unwrap());
+            let SessionEvent::Action { text, .. } = events.try_recv().unwrap() else { panic!() };
+            assert_eq!(text.as_deref(), expected, "{kind}");
+        }
     }
 
     #[test]

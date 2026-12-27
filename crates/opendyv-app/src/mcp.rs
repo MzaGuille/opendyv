@@ -338,6 +338,8 @@ struct Summary {
     progress: u64,
     outcome: &'static str,
     last_label: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ink_text: Vec<String>,
     executed_commands: usize,
     failed_commands: usize,
     safety_outcomes: Vec<SafetyOutcome>,
@@ -408,9 +410,14 @@ impl Summary {
                 self.last_label = Some(label.clone());
                 label
             }
-            SessionEvent::Action { kind, .. } => {
+            SessionEvent::Action { kind, text, .. } => {
                 self.executed_commands += 1;
-                format!("starting {}", command_kind_label(&kind))
+                let mut message = format!("starting {}", command_kind_label(&kind));
+                if let Some(text) = text {
+                    message = format!("{message}: {text}");
+                    self.ink_text.push(text);
+                }
+                message
             }
             SessionEvent::CommandResult { kind, ok, error, .. } => {
                 if !ok {
@@ -1360,7 +1367,7 @@ mod tests {
     }
 
     fn act(hooks: &SessionHooks, kind: CommandKind) {
-        (hooks.observe)(SessionEvent::Action { seq: 1, kind, non_default_click: false });
+        (hooks.observe)(SessionEvent::Action { seq: 1, kind, non_default_click: false, text: None });
     }
 
     fn done(hooks: &SessionHooks, kind: CommandKind) {
@@ -1437,6 +1444,34 @@ mod tests {
         assert_eq!(data["executed_commands"], 2);
         assert_eq!(data["last_label"], "still working");
         assert!(elapsed >= Duration::from_secs(8) && elapsed < Duration::from_secs(9), "{elapsed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_returns_the_ink_text_skydive_wrote() {
+        let (result, _) = scripted_task(&[], 60, |hooks, shutdown| async move {
+            for (seq, text) in [(1, Some("Informe Pampa 47")), (2, None), (3, Some("second"))] {
+                let (kind, text) = (CommandKind::Ink, text.map(str::to_owned));
+                (hooks.observe)(SessionEvent::Action { seq, kind, non_default_click: false, text });
+            }
+            (hooks.observe)(SessionEvent::TaskFinished { seq: 4 });
+            shutdown.await;
+            Ok(())
+        })
+        .await;
+        assert_eq!(result["structuredContent"]["ink_text"], json!(["Informe Pampa 47", "second"]), "{result}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_without_ink_text_has_no_ink_text_field() {
+        let (result, _) = scripted_task(&[], 60, |hooks, shutdown| async move {
+            act(&hooks, CommandKind::Ink);
+            (hooks.observe)(SessionEvent::TaskFinished { seq: 2 });
+            shutdown.await;
+            Ok(())
+        })
+        .await;
+        assert_eq!(result["structuredContent"]["executed_commands"], 1, "{result}");
+        assert!(result["structuredContent"].get("ink_text").is_none(), "{result}");
     }
 
     #[tokio::test(start_paused = true)]

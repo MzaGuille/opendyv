@@ -72,7 +72,7 @@ impl Recording {
             return;
         }
         match event {
-            SessionEvent::Action { seq, kind, non_default_click } => {
+            SessionEvent::Action { seq, kind, non_default_click, .. } => {
                 self.invalid = self.pending.is_some();
                 self.pending = Recorded::from_command(kind, *non_default_click).map(|action| (*seq, action));
             }
