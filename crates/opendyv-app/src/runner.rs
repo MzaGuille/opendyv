@@ -439,6 +439,8 @@ impl EventLoopConfig {
             }
             SessionEvent::Action { seq, kind, non_default_click, text } => {
                 // The answer keeps its line breaks and indentation; escape sequences and other control characters go.
+                // It is redacted before that, because a broken sequence can swallow the start of a secret, and
+                // again after it, because a sequence can split one.
                 let written = |text: String| {
                     let text = self.redactor.redact(&text);
                     let mut out = String::with_capacity(text.len());
@@ -456,7 +458,7 @@ impl EventLoopConfig {
                             out.push(ch);
                         }
                     }
-                    truncate_utf8(&out, 1024)
+                    truncate_utf8(&self.redactor.redact(&out), 1024)
                 };
                 SessionEvent::Action { seq, kind, non_default_click, text: text.map(written) }
             }
@@ -10697,6 +10699,30 @@ pub(crate) mod tests {
             config.action(1, &serde_json::from_value(command).unwrap());
             let SessionEvent::Action { text, .. } = events.try_recv().unwrap() else { panic!() };
             assert_eq!(text.as_deref(), expected, "{kind}");
+        }
+    }
+
+    #[test]
+    fn hook_redacts_an_ink_secret_split_by_an_escape_sequence() {
+        let (config, mut events) = observed_config();
+        for padding in [0, 1020] {
+            let written = format!("{}synthetic-\x1b[31mtest-token acct-\x07synthetic", "x".repeat(padding));
+            let command = serde_json::json!({"type":"computer.ink","tool":"text1","text":written});
+            config.action(1, &serde_json::from_value(command).unwrap());
+            let SessionEvent::Action { text: Some(text), .. } = events.try_recv().unwrap() else { panic!() };
+            assert!(text.len() <= 1024 && text.starts_with(&"x".repeat(padding.min(1000))), "{text}");
+            for part in ["synth", "token", "acct", "[31m"] {
+                assert!(!text.contains(part), "{padding}: {part} left in {text}");
+            }
+            if padding == 0 {
+                assert_eq!(text, "<redacted> <redacted>");
+            }
+        }
+        for written in ["\x1b[synthetic-test-token", "\x1b[acct-synthetic"] {
+            let command = serde_json::json!({"type":"computer.ink","tool":"text1","text":written});
+            config.action(1, &serde_json::from_value(command).unwrap());
+            let SessionEvent::Action { text: Some(text), .. } = events.try_recv().unwrap() else { panic!() };
+            assert!(!text.contains("ynthetic"), "{text}");
         }
     }
 

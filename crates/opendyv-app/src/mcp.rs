@@ -1472,6 +1472,42 @@ mod tests {
         assert_eq!(summary.ink_text, [text]);
     }
 
+    #[tokio::test]
+    async fn an_escape_sequence_leaves_the_ink_text_and_the_progress_message() {
+        let (mut client, input) = duplex(4096);
+        let (output, response) = duplex(4096);
+        let mut lines = BufReader::new(response).lines();
+        let run = serve(options(&[]), BufReader::new(input), output, |_, hooks, shutdown, _| async move {
+            let text = "if ok:\n    \x1b[31mrun()\x1b[0m\nfinish()";
+            let ink = json!({"type":"computer.ink","tool":"text1","points":["10,20"],"text":text});
+            let batch = vec![serde_json::from_value(ink).unwrap(), CommandBody::empty(CommandKind::TaskFinish)];
+            run_mock_commands(hooks, shutdown, batch).await?;
+            Ok(())
+        });
+        let drive = async {
+            let init =
+                json!({"id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}});
+            send(&mut client, init).await;
+            read(&mut lines).await;
+            send(&mut client, json!({"method":"notifications/initialized"})).await;
+            let params = json!({"name":"skydive_task","arguments":{"prompt":"inspect"},"_meta":{"progressToken":0}});
+            send(&mut client, json!({"id":"task","method":"tools/call","params":params})).await;
+            let mut progress = Vec::new();
+            let result = loop {
+                let message = read(&mut lines).await;
+                if message["id"] == "task" {
+                    break message["result"].clone();
+                }
+                progress.push(message["params"]["message"].clone());
+            };
+            drop(client);
+            assert!(progress.contains(&json!("starting ink: if ok: run() finish()")), "{progress:?}");
+            assert_eq!(result["structuredContent"]["ink_text"], json!(["if ok:\n    run()\nfinish()"]), "{result}");
+        };
+        let (result, ()) = timeout(Duration::from_secs(4), async { tokio::join!(run, drive) }).await.unwrap();
+        result.unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_task_without_ink_text_has_no_ink_text_field() {
         let (result, _) = scripted_task(&[], 60, |hooks, shutdown| async move {
